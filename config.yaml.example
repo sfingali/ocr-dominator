@@ -1,0 +1,46 @@
+# OCR Dominator configuration.
+# Copy to config.yaml and edit. API keys should be provided via environment
+# variables using ${VAR_NAME} substitution -- never hardcode secrets here.
+
+project_name: "my_book"      # used for output directory naming: output/{project_name}/
+pdf_path: "./input.pdf"      # path to the source PDF
+output_root: "./output"      # base directory for all generated artifacts
+
+pdf:
+  dpi: 300                   # rendering resolution (300 minimum recommended for OCR)
+  image_format: "png"
+
+qwen:
+  endpoint: "http://localhost:11434/api/generate"
+  model: "qwen2.5-vl:72b"
+  temperature: 0.0
+  max_tokens: 4096
+  timeout: 120
+  retries: 3
+
+glm:
+  endpoint: "http://localhost:8000/v1/chat/completions"
+  model: "glm-ocr-0.9b"
+  temperature: 0.0
+  max_tokens: 4096
+  timeout: 120
+  retries: 3
+
+gemini:
+  api_key: "${GEMINI_API_KEY}"          # resolved from environment
+  model: "gemini-3.1-flash-lite-preview"
+  temperature: 0.0
+  max_tokens: 2048
+  timeout: 120
+  retries: 2
+  rate_limit_rpm: 15                    # requests per minute; enforces spacing between calls
+
+arbitration:
+  min_similarity: 0.15                  # reject corrections where span/correct similarity < this
+  max_correction_length: 500            # reject corrections whose replacement exceeds this length
+  text_truncation: 3000                 # chars of each OCR text sent to Gemini
+  resume: true                          # skip already-processed pages on restart
+
+review:
+  host: "127.0.0.1"
+  port: 8099

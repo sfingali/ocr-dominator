@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OCR Dominator — Review</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">OCR&nbsp;Dominator <span class="sub">review</span></div>
+    <div class="project">{{ project_name }}</div>
+    <div class="progress" id="progress">— of — reviewed</div>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" id="pagelist" aria-label="pages"></nav>
+
+    <main class="content">
+      <div class="empty" id="empty">Select a page from the left to begin review.</div>
+
+      <section class="review" id="review" hidden>
+        <div class="panes">
+          <div class="pane image-pane">
+            <div class="pane-head">
+              <span>Page image</span>
+              <span class="meta" id="pagemeta"></span>
+            </div>
+            <div class="img-wrap" id="imgwrap"></div>
+          </div>
+
+          <div class="pane text-pane">
+            <div class="tabs" role="tablist">
+              <button class="tab active" data-tab="final">Final</button>
+              <button class="tab" data-tab="qwen">Qwen</button>
+              <button class="tab" data-tab="glm">GLM</button>
+            </div>
+            <div class="tabbody">
+              <textarea id="finaltext" class="textview" spellcheck="false"></textarea>
+              <pre id="qwentext" class="textview readonly" hidden></pre>
+              <pre id="glmtext" class="textview readonly" hidden></pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="corrections">
+          <div class="pane-head">
+            <span>Corrections</span>
+            <span class="meta" id="corrmeta"></span>
+          </div>
+          <div id="corrlist"></div>
+        </div>
+
+        <div class="actionbar">
+          <button id="savebtn" class="btn primary">Save reviewed page</button>
+          <span id="savestatus" class="savestatus"></span>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+  const state = { current: null, page: null };
+
+  async function loadPages() {
+    const r = await fetch('/api/pages');
+    const data = await r.json();
+    document.getElementById('progress').textContent =
+      `${data.reviewed} of ${data.total} reviewed`;
+    const nav = document.getElementById('pagelist');
+    nav.innerHTML = '';
+    data.pages.forEach(p => {
+      const item = document.createElement('button');
+      item.className = 'pageitem' + (p.reviewed ? ' reviewed' : '') +
+        (p.needs_human ? ' needs' : '');
+      item.innerHTML =
+        `<span class="pnum">p.${String(p.page).padStart(3,'0')}</span>` +
+        `<span class="badges">` +
+          (p.needs_human ? `<span class="badge warn">review</span>` : '') +
+          (p.reviewed ? `<span class="badge ok">✓</span>` : '') +
+          `<span class="badge">${p.applied_count}/${p.correction_count}</span>` +
+        `</span>`;
+      item.onclick = () => selectPage(p.page);
+      if (state.current === p.page) item.classList.add('active');
+      nav.appendChild(item);
+    });
+  }
+
+  function esc(s) {
+    return (s || '').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+  }
+
+  async function selectPage(page) {
+    state.current = page;
+    const r = await fetch(`/api/page/${page}`);
+    if (!r.ok) { alert('Failed to load page'); return; }
+    const data = await r.json();
+    state.page = data;
+
+    document.getElementById('empty').hidden = true;
+    document.getElementById('review').hidden = false;
+
+    document.getElementById('pagemeta').textContent =
+      `verdict: ${data.verdict} · base: ${data.base_source}` +
+      (data.error ? ` · ERROR: ${data.error}` : '');
+
+    const wrap = document.getElementById('imgwrap');
+    wrap.innerHTML = data.has_image
+      ? `<img src="/image/${page}" alt="page ${page}" />`
+      : '<div class="noimg">no image available</div>';
+
+    document.getElementById('finaltext').value = data.final || '';
+    document.getElementById('qwentext').textContent = data.qwen || '';
+    document.getElementById('glmtext').textContent = data.glm || '';
+    setTab('final');
+
+    renderCorrections(data);
+    document.getElementById('savestatus').textContent = '';
+    loadPages();
+  }
+
+  function setTab(name) {
+    document.querySelectorAll('.tab').forEach(t =>
+      t.classList.toggle('active', t.dataset.tab === name));
+    document.getElementById('finaltext').hidden = name !== 'final';
+    document.getElementById('qwentext').hidden = name !== 'qwen';
+    document.getElementById('glmtext').hidden = name !== 'glm';
+  }
+  document.querySelectorAll('.tab').forEach(t =>
+    t.onclick = () => setTab(t.dataset.tab));
+
+  function statusClass(s) {
+    if (s === 'applied') return 'ok';
+    if (s === 'skipped_not_in_base' || s === 'skipped_not_in_any_source') return 'warn';
+    return 'muted';
+  }
+
+  function renderCorrections(data) {
+    const list = document.getElementById('corrlist');
+    const corrs = data.corrections || [];
+    document.getElementById('corrmeta').textContent =
+      `${corrs.length} correction(s)`;
+    list.innerHTML = '';
+    if (!corrs.length) {
+      list.innerHTML = '<div class="noimg">No corrections proposed for this page.</div>';
+      return;
+    }
+    corrs.forEach((c, i) => {
+      const decided = (data.decisions && data.decisions[i]) || {};
+      const div = document.createElement('div');
+      div.className = 'corr';
+      div.innerHTML =
+        `<div class="corr-head">` +
+          `<span class="badge ${statusClass(c.status)}">${c.status}</span>` +
+          (c.similarity != null ? `<span class="meta">sim ${c.similarity}</span>` : '') +
+        `</div>` +
+        `<div class="corr-body">` +
+          `<div class="col"><label>span (wrong)</label><code class="wrong">${esc(c.span)}</code></div>` +
+          `<div class="col"><label>Gemini fix</label><code class="right">${esc(c.correct)}</code></div>` +
+        `</div>` +
+        `<div class="corr-actions">` +
+          `<button class="btn small accept" data-i="${i}">Accept fix</button>` +
+          `<button class="btn small reject" data-i="${i}">Reject</button>` +
+          `<button class="btn small edit" data-i="${i}">Insert into text</button>` +
+        `</div>`;
+      list.appendChild(div);
+
+      div.querySelector('.accept').onclick = () => applyFix(c, i, c.correct);
+      div.querySelector('.reject').onclick = () => markDecision(i, 'rejected');
+      div.querySelector('.edit').onclick = () => {
+        const val = prompt('Replacement text to insert:', c.correct);
+        if (val != null) applyFix(c, i, val);
+      };
+    });
+  }
+
+  function applyFix(c, i, replacement) {
+    const ta = document.getElementById('finaltext');
+    if (c.span && ta.value.includes(c.span)) {
+      ta.value = ta.value.replace(c.span, replacement);
+      markDecision(i, 'accepted', replacement);
+    } else {
+      // Span not present (e.g. skipped_not_in_base): let the human place it.
+      markDecision(i, 'accepted', replacement);
+      alert('Span not found verbatim in the final text — edit it manually, then Save.');
+      setTab('final');
+      ta.focus();
+    }
+  }
+
+  function markDecision(i, decision, replacement) {
+    state.page.decisions = state.page.decisions || {};
+    state.page.decisions[i] = { decision, replacement: replacement || '' };
+    document.getElementById('savestatus').textContent =
+      `correction ${i}: ${decision}`;
+  }
+
+  document.getElementById('savebtn').onclick = async () => {
+    if (!state.page) return;
+    const payload = {
+      final_text: document.getElementById('finaltext').value,
+      decisions: state.page.decisions || {},
+      reviewed: true,
+    };
+    const r = await fetch(`/api/review/${state.current}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const res = await r.json();
+    document.getElementById('savestatus').textContent =
+      res.ok ? 'saved ✓' : 'save failed';
+    loadPages();
+  };
+
+  loadPages();
+  </script>
+</body>
+</html>
