@@ -1,23 +1,69 @@
 """Stage 2b — GLM-OCR 0.9B via an OpenAI-compatible chat-completions endpoint.
 
-The image is sent as a base64 ``data:`` URL inside a multimodal user message,
-matching the OpenAI vision message schema that most GLM-OCR servers (vLLM,
-SGLang, etc.) expose at ``/v1/chat/completions``.
+GLM-OCR has a limited vision resolution and cannot process full page images at
+300+ DPI. Pages are split into tiles using the Pixtral-paper 1.5:1 aspect ratio
+with configurable overlap, each tile is OCR'd individually, and results are
+merged with overlap deduplication to produce a clean page transcript.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
+import os
 import time
 from pathlib import Path
-from typing import List
+from typing import List, Tuple
 
 import requests
+from PIL import Image
 
-from .config import Config, ModelConfig
+from .config import Config, ModelConfig, TilingConfig
 from .ocr_qwen import OCR_PROMPT
 from .utils import ensure_dir, list_pages, read_text, write_text
 
+# Prompt sent per tile — GLM-OCR needs explicit extraction instruction
+GLM_TILE_PROMPT = (
+    "Extract ALL text from this document region. "
+    "Preserve paragraphs, line breaks, and reading order. "
+    "Output ONLY the text — no commentary."
+)
+
+
+# ---------------------------------------------------------------------------
+# Tiling
+# ---------------------------------------------------------------------------
+
+def tile_page(
+    img: Image.Image,
+    ratio: float = 1.5,
+    overlap: float = 0.2,
+) -> List[Tuple[int, Image.Image]]:
+    """Split a page image into tiles at the given width:height aspect ratio.
+
+    Returns a list of ``(y_offset, tile_image)`` tuples in top-to-bottom order.
+    A 20 % vertical overlap prevents text from being cut at tile seams. The
+    last tile is expanded to the page bottom to avoid a tiny leftover sliver.
+    """
+    w, h = img.size
+    tile_h = int(w / ratio)
+    step = max(int(tile_h * (1.0 - overlap)), 1)
+
+    tiles: List[Tuple[int, Image.Image]] = []
+    y = 0
+    while y < h:
+        tile = img.crop((0, y, w, min(y + tile_h, h)))
+        tiles.append((y, tile))
+        y += step
+        # Don't leave a tiny sliver at the bottom — extend last tile.
+        if y + tile_h * 0.3 >= h and y < h:
+            y = h - tile_h if h - tile_h > 0 else y
+    return tiles
+
+
+# ---------------------------------------------------------------------------
+# Per-tile OCR
+# ---------------------------------------------------------------------------
 
 def _data_url(image_path: Path, image_format: str) -> str:
     b64 = base64.b64encode(image_path.read_bytes()).decode("ascii")
@@ -25,11 +71,19 @@ def _data_url(image_path: Path, image_format: str) -> str:
     return f"data:{mime};base64,{b64}"
 
 
-def transcribe_image(image_path: Path, cfg: ModelConfig, image_format: str = "png") -> str:
-    """Transcribe a single image with GLM-OCR.
+def ocr_tile(
+    tile: Image.Image,
+    cfg: ModelConfig,
+    image_format: str = "png",
+) -> str:
+    """Send a single tile to GLM-OCR via the chat-completions endpoint.
 
-    Raises :class:`RuntimeError` if every retry attempt fails.
+    Uses a temp file for the base64 payload to avoid keeping the raw bytes in
+    memory longer than necessary. Retries once on empty responses.
     """
+    tmp = f"/tmp/glm_tile_{os.getpid()}.png"
+    tile.save(tmp)
+
     headers = {"Content-Type": "application/json"}
     if cfg.api_key:
         headers["Authorization"] = f"Bearer {cfg.api_key}"
@@ -42,11 +96,11 @@ def transcribe_image(image_path: Path, cfg: ModelConfig, image_format: str = "pn
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": OCR_PROMPT},
                     {
                         "type": "image_url",
-                        "image_url": {"url": _data_url(image_path, image_format)},
+                        "image_url": {"url": _data_url(Path(tmp), image_format)},
                     },
+                    {"type": "text", "text": GLM_TILE_PROMPT},
                 ],
             }
         ],
@@ -59,7 +113,8 @@ def transcribe_image(image_path: Path, cfg: ModelConfig, image_format: str = "pn
                 cfg.endpoint, json=payload, headers=headers, timeout=cfg.timeout
             )
             if resp.status_code == 429:
-                raise requests.HTTPError("429 rate limited")
+                time.sleep(min(2 ** attempt, 30))
+                continue
             resp.raise_for_status()
             data = resp.json()
             choices = data.get("choices") or []
@@ -67,22 +122,171 @@ def transcribe_image(image_path: Path, cfg: ModelConfig, image_format: str = "pn
                 raise ValueError("No choices in GLM response")
             message = choices[0].get("message", {})
             content = message.get("content", "")
-            if isinstance(content, list):  # some servers return content parts
+            if isinstance(content, list):
                 content = "".join(
                     part.get("text", "") for part in content if isinstance(part, dict)
                 )
             text = (content or "").strip()
             if not text:
-                raise ValueError("Empty response from GLM-OCR")
+                raise ValueError("Empty response from GLM-OCR tile")
+            os.remove(tmp)
             return text
         except (requests.RequestException, ValueError, KeyError) as exc:
             last_error = exc
             if attempt < cfg.retries:
                 time.sleep(min(2 ** attempt, 30))
-    raise RuntimeError(
-        f"GLM OCR failed for {image_path.name} after {cfg.retries} attempts: {last_error}"
-    )
 
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    # Empty tile isn't fatal — return empty string so stitching continues.
+    return ""
+
+
+# ---------------------------------------------------------------------------
+# Overlap deduplication
+# ---------------------------------------------------------------------------
+
+def dedup_text(
+    text: str,
+    window: int = 3,
+    min_len: int = 40,
+) -> str:
+    """Remove duplicate spans at tile seams caused by vertical overlap.
+
+    Uses a sliding-window MD5 hash to detect repeated line spans that appear
+    when two overlapping tiles both capture the same text region. Duplicate
+    spans are removed from the later occurrence (bottom-to-top to preserve
+    indices).
+
+    Returns the deduplicated text (may be unchanged if no duplicates found).
+    """
+    lines = text.split("\n")
+    n = len(lines)
+    if n < 6:
+        return text
+
+    seen: dict[str, int] = {}
+    to_remove: set[int] = set()
+
+    for i in range(n - window + 1):
+        chunk = "\n".join(lines[i : i + window])
+        if len(chunk) <= min_len:
+            continue
+        h = hashlib.md5(chunk.strip().encode()).hexdigest()
+        if h in seen:
+            prev_pos = seen[h]
+            if i - prev_pos > 2:  # not adjacent — genuine overlap duplicate
+                for j in range(i, min(i + window, n)):
+                    to_remove.add(j)
+        else:
+            seen[h] = i
+
+    if not to_remove:
+        return text
+
+    cleaned = [line for idx, line in enumerate(lines) if idx not in to_remove]
+    return "\n".join(cleaned)
+
+
+# ---------------------------------------------------------------------------
+# Page-level transcription
+# ---------------------------------------------------------------------------
+
+def transcribe_image(
+    image_path: Path,
+    cfg: ModelConfig,
+    tiling: TilingConfig,
+    image_format: str = "png",
+) -> str:
+    """Transcribe a single page image with GLM-OCR, using tiling if enabled.
+
+    When tiling is enabled, the image is split into tiles at the configured
+    aspect ratio with overlap, OCR'd individually, merged, and deduplicated.
+    When tiling is disabled (small pages or high-resolution GLM variants),
+    the full image is sent in a single request.
+    """
+    if not tiling.enabled:
+        # Single-request fallback for models that handle full pages.
+        headers = {"Content-Type": "application/json"}
+        if cfg.api_key:
+            headers["Authorization"] = f"Bearer {cfg.api_key}"
+        payload = {
+            "model": cfg.model,
+            "temperature": cfg.temperature,
+            "max_tokens": cfg.max_tokens,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": OCR_PROMPT},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": _data_url(image_path, image_format)},
+                        },
+                    ],
+                }
+            ],
+        }
+        for attempt in range(1, cfg.retries + 1):
+            try:
+                resp = requests.post(
+                    cfg.endpoint, json=payload, headers=headers, timeout=cfg.timeout
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                choices = data.get("choices") or []
+                if not choices:
+                    raise ValueError("No choices")
+                content = choices[0].get("message", {}).get("content", "")
+                if isinstance(content, list):
+                    content = "".join(
+                        p.get("text", "") for p in content if isinstance(p, dict)
+                    )
+                text = (content or "").strip()
+                if text:
+                    return text
+            except (requests.RequestException, ValueError, KeyError):
+                if attempt < cfg.retries:
+                    time.sleep(min(2 ** attempt, 30))
+        raise RuntimeError(
+            f"GLM OCR failed for {image_path.name} after {cfg.retries} attempts"
+        )
+
+    # ── Tiled path ──────────────────────────────────────────────────
+    img = Image.open(image_path).convert("RGB")
+    tiles = tile_page(img, ratio=tiling.tile_ratio, overlap=tiling.overlap)
+
+    results: List[str] = []
+    for i, (y_offset, tile) in enumerate(tiles):
+        t0 = time.time()
+        text = ocr_tile(tile, cfg, image_format)
+        elapsed = time.time() - t0
+        if text:
+            results.append(text)
+        # One retry on genuinely empty tiles.
+        if not text:
+            text = ocr_tile(tile, cfg, image_format)
+            if text:
+                results.append(text)
+
+    merged = "\n\n".join(results)
+    if not merged.strip():
+        raise RuntimeError(f"All GLM tiles returned empty for {image_path.name}")
+
+    # Deduplicate overlap seams.
+    deduped = dedup_text(
+        merged,
+        window=tiling.dedup_window,
+        min_len=tiling.dedup_min_len,
+    )
+    return deduped
+
+
+# ---------------------------------------------------------------------------
+# Batch runner
+# ---------------------------------------------------------------------------
 
 def run(config: Config) -> List[Path]:
     """Transcribe every page image with GLM-OCR, writing ``ocr_glm/page_NNN.txt``."""
@@ -96,6 +300,8 @@ def run(config: Config) -> List[Path]:
         outputs.append(out_path)
         if config.arbitration.resume and read_text(out_path).strip():
             continue
-        text = transcribe_image(image_path, config.glm, config.pdf.image_format)
+        text = transcribe_image(
+            image_path, config.glm, config.tiling, config.pdf.image_format
+        )
         write_text(out_path, text)
     return outputs

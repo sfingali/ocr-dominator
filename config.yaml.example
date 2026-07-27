@@ -23,8 +23,15 @@ glm:
   model: "glm-ocr-0.9b"
   temperature: 0.0
   max_tokens: 4096
-  timeout: 120
+  timeout: 300             # longer timeout for tiled multi-request pages
   retries: 3
+
+tiling:
+  enabled: true              # GLM-OCR requires tiling for page-level OCR
+  tile_ratio: 1.5            # width:height aspect ratio per tile (Pixtral paper)
+  overlap: 0.2               # vertical overlap between tiles (reduces seam errors)
+  dedup_window: 3            # sliding window size for overlap deduplication
+  dedup_min_len: 40          # minimum chunk length to consider for dedup
 
 gemini:
   api_key: "${GEMINI_API_KEY}"          # resolved from environment

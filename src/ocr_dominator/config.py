@@ -75,6 +75,16 @@ class ArbitrationConfig:
 
 
 @dataclass
+class TilingConfig:
+    """GLM-OCR tiling: split tall pages into tiles for GLM's resolution limit."""
+    enabled: bool = True
+    tile_ratio: float = 1.5      # width:height aspect ratio (Pixtral paper)
+    overlap: float = 0.2          # vertical overlap between tiles
+    dedup_window: int = 3         # sliding window size for overlap dedup
+    dedup_min_len: int = 40       # minimum chunk length to consider for dedup
+
+
+@dataclass
 class ReviewConfig:
     host: str = "127.0.0.1"
     port: int = 8099
@@ -92,6 +102,7 @@ class Config:
     glm: ModelConfig
     gemini: ModelConfig
     arbitration: ArbitrationConfig
+    tiling: TilingConfig
     review: ReviewConfig
     raw: Dict[str, Any] = field(default_factory=dict)
 
@@ -118,6 +129,7 @@ class Config:
 
         pdf_raw = raw.get("pdf", {}) or {}
         arb_raw = raw.get("arbitration", {}) or {}
+        tile_raw = raw.get("tiling", {}) or {}
         review_raw = raw.get("review", {}) or {}
 
         return cls(
@@ -136,6 +148,13 @@ class Config:
                 max_correction_length=int(arb_raw.get("max_correction_length", 500)),
                 text_truncation=int(arb_raw.get("text_truncation", 3000)),
                 resume=bool(arb_raw.get("resume", True)),
+            ),
+            tiling=TilingConfig(
+                enabled=bool(tile_raw.get("enabled", True)),
+                tile_ratio=float(tile_raw.get("tile_ratio", 1.5)),
+                overlap=float(tile_raw.get("overlap", 0.2)),
+                dedup_window=int(tile_raw.get("dedup_window", 3)),
+                dedup_min_len=int(tile_raw.get("dedup_min_len", 40)),
             ),
             review=ReviewConfig(
                 host=str(review_raw.get("host", "127.0.0.1")),
