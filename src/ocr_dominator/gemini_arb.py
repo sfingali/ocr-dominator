@@ -41,7 +41,13 @@ STATUS_MISSING_TYPE = "rejected_missing_type"
 
 # Outcomes that mean "Gemini found a real error we could not safely auto-fix"
 # and therefore warrant human attention.
-HUMAN_REVIEW_STATUSES = {STATUS_NOT_IN_BASE, STATUS_NOT_IN_ANY_SOURCE}
+HUMAN_REVIEW_STATUSES = {
+    STATUS_NOT_IN_BASE,
+    STATUS_NOT_IN_ANY_SOURCE,
+    STATUS_AMBIGUOUS,
+    STATUS_LOW_SIMILARITY,
+    STATUS_TOO_LONG,
+}
 
 GEMINI_PROMPT = (
     "You are an OCR arbitration judge. You are given an image of a single "
@@ -404,6 +410,18 @@ def arbitrate(config: Config) -> Dict[str, Any]:
     disagreements = detect(config)
     limiter = RateLimiter(config.gemini.rate_limit_rpm)
 
+    # Load human review state to guard against overwriting reviewed pages.
+    review_state_path = project / "human_review" / "review_state.json"
+    reviewed_pages: set = set()
+    if review_state_path.exists():
+        try:
+            rs = json.loads(review_state_path.read_text("utf-8"))
+            reviewed_pages = {
+                k for k, v in rs.items() if isinstance(v, dict) and v.get("reviewed")
+            }
+        except (json.JSONDecodeError, OSError):
+            pass
+
     stats: Dict[str, Any] = {
         "pages_total": 0,
         "pages_agreed": 0,
@@ -451,7 +469,8 @@ def arbitrate(config: Config) -> Dict[str, Any]:
                 "corrections": [],
                 "note": "models agreed; kept longer transcript",
             }
-            write_text(final_path, base_text)
+            if stem not in reviewed_pages:
+                write_text(final_path, base_text)
             _write_report(reports_dir, stem, report)
             _accumulate(stats, report)
             continue
@@ -483,7 +502,8 @@ def arbitrate(config: Config) -> Dict[str, Any]:
                 "error": str(exc),
                 "note": "gemini call failed; kept base text",
             }
-            write_text(final_path, base_text)
+            if stem not in reviewed_pages:
+                write_text(final_path, base_text)
             _write_report(reports_dir, stem, report)
             _accumulate(stats, report)
             continue
@@ -522,7 +542,8 @@ def arbitrate(config: Config) -> Dict[str, Any]:
             "final_chars": len(final_text),
             "corrections": [o.to_dict() for o in outcomes],
         }
-        write_text(final_path, final_text)
+        if stem not in reviewed_pages:
+            write_text(final_path, final_text)
         _write_report(reports_dir, stem, report)
 
         stats["pages_arbitrated"] += 1
