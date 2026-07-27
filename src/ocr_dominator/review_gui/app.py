@@ -28,6 +28,15 @@ def _page_num(stem: str) -> int:
     return int(stem.split("_")[1])
 
 
+def _derive_counts(corrections: list) -> dict:
+    """Derive a status→count summary from a list of correction outcomes."""
+    counts: dict = {}
+    for c in corrections:
+        status = c.get("status", "unknown")
+        counts[status] = counts.get(status, 0) + 1
+    return counts
+
+
 def create_app(project_dir: Path) -> Flask:
     """Build the Flask app bound to a specific project output directory."""
     project_dir = Path(project_dir).resolve()
@@ -125,12 +134,13 @@ def create_app(project_dir: Path) -> Flask:
             {
                 "page": page,
                 "verdict": report.get("verdict"),
-                "base_source": report.get("base_source"),
+                "base_label": report.get("base_label"),
+                "arb_base_label": report.get("arb_base_label", report.get("base_label")),
                 "qwen": _read(qwen_dir / f"page_{page:03d}.txt"),
                 "glm": _read(glm_dir / f"page_{page:03d}.txt"),
                 "final": final_text,
                 "corrections": report.get("corrections", []),
-                "counts": report.get("counts", {}),
+                "counts": _derive_counts(report.get("corrections", [])),
                 "error": report.get("error"),
                 "has_image": find_image(page) is not None,
                 "reviewed": bool(state.get("reviewed")),
