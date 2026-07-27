@@ -310,6 +310,37 @@ def _parse_gemini_json(data: Dict[str, Any]) -> Dict[str, Any]:
     return json.loads(text)
 
 
+def _format_disputed_spans(spans: Optional[List[Dict[str, str]]],
+                           max_spans: int = 40) -> str:
+    """Render diff-detected disagreements as a focused prompt section.
+
+    Turns the structured span pairs from :mod:`diff_detect` into lines like
+    ``- [numeric] QWEN says "$4,500" vs GLM says "$4,800"`` so Gemini spends its
+    attention on the exact tokens the two transcripts disagree on rather than
+    re-diffing the whole page itself. Returns an empty string when there is
+    nothing to highlight.
+    """
+    if not spans:
+        return ""
+    lines: List[str] = []
+    for span in spans[:max_spans]:
+        qtext = span.get("qwen", "").strip()
+        gtext = span.get("glm", "").strip()
+        if not qtext and not gtext:
+            continue
+        kind = span.get("kind", "text")
+        q_repr = repr(qtext) if qtext else "(nothing)"
+        g_repr = repr(gtext) if gtext else "(nothing)"
+        lines.append(f"- [{kind}] QWEN says {q_repr} vs GLM says {g_repr}")
+    if not lines:
+        return ""
+    return (
+        "\n=== DISPUTED TOKENS (resolve each against the image) ===\n"
+        "These are the exact spans where the two transcripts disagree. For each, "
+        "decide what the image actually says.\n" + "\n".join(lines) + "\n"
+    )
+
+
 def call_gemini(
     image_path: Path,
     qwen_text: str,
@@ -318,6 +349,7 @@ def call_gemini(
     truncation: int,
     image_format: str,
     limiter: Optional[RateLimiter] = None,
+    disputed_spans: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """Send one page to Gemini and return the parsed verdict dict.
 
@@ -330,6 +362,7 @@ def call_gemini(
         f"{GEMINI_PROMPT}\n\n"
         f"=== QWEN ===\n{qwen_text[:truncation]}\n\n"
         f"=== GLM ===\n{glm_text[:truncation]}\n"
+        f"{_format_disputed_spans(disputed_spans)}"
     )
 
     payload = {
@@ -487,6 +520,7 @@ def arbitrate(config: Config) -> Dict[str, Any]:
                 truncation=config.arbitration.text_truncation,
                 image_format=config.pdf.image_format,
                 limiter=limiter,
+                disputed_spans=disagreement.spans if disagreement else None,
             )
         except RuntimeError as exc:
             # Arbitration unavailable — fall back to the base text, flag it.

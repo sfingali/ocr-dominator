@@ -37,6 +37,8 @@ class PageDisagreement:
     url_diffs: List[str] = field(default_factory=list)
     numeric_diffs: List[str] = field(default_factory=list)
     structural_diffs: Dict[str, int] = field(default_factory=dict)
+    # Ordered, paired disagreement locations: {"kind", "qwen", "glm"}.
+    spans: List[Dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> Dict:
         return {
@@ -49,6 +51,7 @@ class PageDisagreement:
             "url_diffs": self.url_diffs,
             "numeric_diffs": self.numeric_diffs,
             "structural_diffs": self.structural_diffs,
+            "spans": self.spans,
         }
 
 
@@ -57,6 +60,44 @@ def _set_diff(pattern: re.Pattern, a: str, b: str) -> List[str]:
     sa = set(pattern.findall(a))
     sb = set(pattern.findall(b))
     return sorted(sa.symmetric_difference(sb))
+
+
+def _classify_fragment(text: str) -> str:
+    """Bucket a disputed fragment into the most specific category it matches."""
+    if URL_RE.search(text):
+        return "url"
+    if NAMED_ENTITY_RE.search(text):
+        return "named_entity"
+    if NUMBER_RE.search(text):
+        return "numeric"
+    return "structural"
+
+
+def disputed_spans(a: str, b: str, max_spans: int = 40) -> List[Dict[str, str]]:
+    """Return ordered, paired disagreement locations between ``a`` and ``b``.
+
+    Uses :class:`difflib.SequenceMatcher` opcodes so each entry captures the
+    Qwen fragment and the corresponding GLM fragment for one contiguous
+    disagreement, e.g. ``{"kind": "numeric", "qwen": "$4,500", "glm": "$4,800"}``.
+    Purely whitespace differences are ignored, and the list is capped at
+    ``max_spans`` to keep prompts and API payloads bounded.
+    """
+    spans: List[Dict[str, str]] = []
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, a, b).get_opcodes():
+        if tag == "equal":
+            continue
+        qtext = a[i1:i2].strip()
+        gtext = b[j1:j2].strip()
+        if not qtext and not gtext:
+            continue
+        spans.append({
+            "kind": _classify_fragment(qtext or gtext),
+            "qwen": qtext,
+            "glm": gtext,
+        })
+        if len(spans) >= max_spans:
+            break
+    return spans
 
 
 def _structural_diffs(a: str, b: str) -> Dict[str, int]:
@@ -106,6 +147,7 @@ def compare_page(page: str, qwen_text: str, glm_text: str,
         url_diffs=urls,
         numeric_diffs=nums,
         structural_diffs=struct,
+        spans=disputed_spans(qwen_text, glm_text),
     )
 
 

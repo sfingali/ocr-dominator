@@ -48,6 +48,7 @@ def create_app(project_dir: Path) -> Flask:
     pages_dir = project_dir / "pages"
     qwen_dir = project_dir / "ocr_qwen"
     glm_dir = project_dir / "ocr_glm"
+    diff_reports_dir = project_dir / "diff_reports"
     review_dir = project_dir / "human_review"
     review_dir.mkdir(parents=True, exist_ok=True)
     state_path = review_dir / "review_state.json"
@@ -71,6 +72,22 @@ def create_app(project_dir: Path) -> Flask:
         for candidate in sorted(pages_dir.glob(f"page_{page:03d}.*")):
             return candidate
         return None
+
+    def diff_for_page(page: int) -> Dict:
+        """Return the diff_detect classification for one page, or ``{}``.
+
+        Reads ``diff_reports/disagreements.json`` on demand so the highlight
+        data (similarity, per-category token diffs, and the ordered
+        Qwen-vs-GLM ``spans``) can be surfaced to the frontend.
+        """
+        report = diff_reports_dir / "disagreements.json"
+        if not report.exists():
+            return {}
+        try:
+            data = json.loads(report.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return {}
+        return data.get("pages", {}).get(f"page_{page:03d}", {})
 
     def review_page_numbers() -> List[int]:
         if not reports_dir.exists():
@@ -141,6 +158,7 @@ def create_app(project_dir: Path) -> Flask:
                 "final": final_text,
                 "corrections": report.get("corrections", []),
                 "counts": _derive_counts(report.get("corrections", [])),
+                "diff": diff_for_page(page),
                 "error": report.get("error"),
                 "has_image": find_image(page) is not None,
                 "reviewed": bool(state.get("reviewed")),
