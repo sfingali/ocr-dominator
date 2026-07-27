@@ -11,7 +11,7 @@ import click
 from . import pipeline
 from .config import load_config
 
-STAGES = ("pdf2png", "ocr", "arbitrate", "merge")
+STAGES = ("pdf2png", "ocr", "merge", "arbitrate", "quality")
 
 
 @click.group()
@@ -41,10 +41,12 @@ def run(config_path: str, stage: str | None) -> None:
         pipeline.stage_pdf2png(config)
     elif stage == "ocr":
         pipeline.stage_ocr(config)
-    elif stage == "arbitrate":
-        pipeline.stage_arbitrate(config)
     elif stage == "merge":
         pipeline.stage_merge(config)
+    elif stage == "arbitrate":
+        pipeline.stage_arbitrate(config)
+    elif stage == "quality":
+        pipeline.stage_quality(config)
 
 
 @cli.command()

@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, List
 
-from . import diff_detect, gemini_arb, merge_corpus, ocr_glm, ocr_qwen, pdf_ingest
+from . import diff_detect, gemini_arb, merge_corpus, merge_smart, ocr_glm, ocr_qwen, pdf_ingest, quality_check
 from .config import Config
 
 
@@ -52,19 +52,30 @@ def stage_arbitrate(config: Config) -> Dict:
 
 
 def stage_merge(config: Config) -> Dict:
-    """Stage 5: merge the corpus, verify, and summarize."""
-    print("[merge] merging corpus and generating summary")
-    summary = merge_corpus.run(config)
-    print(merge_corpus.format_summary(summary))
-    return summary
+    """Stage 3.5: smart line-level merge of Qwen + GLM outputs."""
+    print("[merge] running smart line-level alignment merge")
+    stats = merge_smart.run(config)
+    print(f"  Pages merged: {sum(v for k, v in stats.items() if k not in ('body', 'toc', 'reference'))}")
+    return stats
+
+
+def stage_quality(config: Config) -> str:
+    """Stage 6: post-arbitration quality validation and review targets."""
+    print("[quality] running structural validation + confidence scoring")
+    report_path = quality_check.run(config)
+    print(f"  Report: {report_path}")
+    return report_path
 
 
 def run_all(config: Config) -> Dict:
     """Run the complete pipeline end-to-end."""
     stage_pdf2png(config)
     stage_ocr(config)
+    stage_merge(config)
     stage_arbitrate(config)
-    return stage_merge(config)
+    summary = merge_corpus.run(config)
+    stage_quality(config)
+    return summary
 
 
 def status(project_dir: Path) -> Dict:
