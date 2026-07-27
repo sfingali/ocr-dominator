@@ -392,6 +392,10 @@ def call_gemini(
 
     url = _gemini_url(cfg)
     last_error: Exception | None = None
+    if cfg.retries < 1:
+        raise RuntimeError(
+            f"GLM/Gemini call: retries must be >= 1, got {cfg.retries}"
+        )
     for attempt in range(1, cfg.retries + 1):
         try:
             if limiter is not None:
@@ -542,14 +546,14 @@ def arbitrate(config: Config) -> Dict[str, Any]:
             _accumulate(stats, report)
             continue
 
-        # Honor Gemini's verdict on which transcript to use as the base, but
-        # never shrink below the longer transcript's coverage: verdict selects
-        # WHICH text, the safety rules protect HOW it is edited.
+        # Honor Gemini's verdict on which transcript to use as the base.
+        # If the verdict-chosen transcript is shorter, fall back to the
+        # longer one — never shrink coverage on Gemini's say-so alone.
         chosen_verdict = str(verdict.get("verdict", base_label)).lower()
         if chosen_verdict == "qwen":
-            arb_base = qwen_text
+            arb_base = qwen_text if len(qwen_text) >= len(glm_text) else glm_text
         elif chosen_verdict == "glm":
-            arb_base = glm_text
+            arb_base = glm_text if len(glm_text) >= len(qwen_text) else qwen_text
         else:  # "mixed" or unknown → longer transcript
             arb_base = base_text
 

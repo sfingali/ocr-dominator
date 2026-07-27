@@ -27,8 +27,7 @@ def _classify(text: str) -> str:
     if url_count > 5:
         return "reference"
     if dot_leader > 3 or "table of contents" in lower or "contents" in lower[:100]:
-        if dot_leader > 2:
-            return "toc"
+        return "toc"
     return "body"
 
 
@@ -48,7 +47,9 @@ def validate_toc(texts: Dict[str, str]) -> List[Tuple[str, int, int, str]]:
             nums = re.findall(r"\b(\d+)\b\s*$", line)
             if nums:
                 n = int(nums[-1])
-                if n < prev:
+                # Only flag substantial drops (>5) — minor decreases are
+                # typically chapter-relative numbering or footnotes.
+                if n < prev and (prev - n) > 5:
                     issues.append((pg_name, prev, n, line.strip()[:80]))
                 prev = max(prev, n)
     return issues
@@ -102,7 +103,6 @@ def build_confidence(
         glm_text = glm_texts.get(stem, "")
         merged_text_available = stem in merged_stems
         was_arbitrated = stem in arbitrated_stems
-        pt = _classify(merged_text_available and "x" or qwen_text or glm_text)
         # Re-classify properly
         pt = _classify(qwen_text or glm_text)
 
@@ -221,7 +221,7 @@ def run(config: Config) -> str:
         f"- TOC numbering breaks: {len(toc_issues)}",
     ]
     for pg, prev, curr, line in toc_issues[:10]:
-        lines.append(f"  - page_{pg}: {prev} → {curr}: `{line}`")
+        lines.append(f"  - {pg}: {prev} → {curr}: `{line}`")
     if len(toc_issues) > 10:
         lines.append(f"  - ... and {len(toc_issues)-10} more")
 
@@ -240,7 +240,7 @@ def run(config: Config) -> str:
         items = [t for t in targets if t[0] == priority]
         lines.append(f"### {priority} ({len(items)} pages)")
         for pri, pg, desc, line in items[:10]:
-            lines.append(f"- **[{pri}]** page_{pg}: {desc}")
+            lines.append(f"- **[{pri}]** {pg}: {desc}")
         if len(items) > 10:
             lines.append(f"- ... and {len(items)-10} more")
         lines.append("")

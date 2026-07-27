@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import os
+import io
 import time
 from pathlib import Path
 from typing import List, Tuple
@@ -19,7 +19,6 @@ import requests
 from PIL import Image
 
 from .config import Config, ModelConfig, TilingConfig
-from .ocr_qwen import OCR_PROMPT
 from .utils import ensure_dir, list_pages, read_text, write_text
 
 # Prompt sent per tile — GLM-OCR needs explicit extraction instruction
@@ -52,12 +51,16 @@ def tile_page(
     tiles: List[Tuple[int, Image.Image]] = []
     y = 0
     while y < h:
+        remaining = h - y
+        # If the remaining strip is small, extend the last tile to cover it.
+        if remaining < tile_h * 0.3:
+            y = max(0, h - tile_h)
+            tile = img.crop((0, y, w, h))
+            tiles.append((y, tile))
+            break
         tile = img.crop((0, y, w, min(y + tile_h, h)))
         tiles.append((y, tile))
         y += step
-        # Don't leave a tiny sliver at the bottom — extend last tile.
-        if y + tile_h * 0.3 >= h and y < h:
-            y = h - tile_h if h - tile_h > 0 else y
     return tiles
 
 
@@ -71,6 +74,15 @@ def _data_url(image_path: Path, image_format: str) -> str:
     return f"data:{mime};base64,{b64}"
 
 
+def _encode_tile(tile: Image.Image, image_format: str = "png") -> str:
+    """Base64-encode a PIL Image tile in memory — no temp files."""
+    buf = io.BytesIO()
+    tile.save(buf, format="PNG" if image_format.lower() == "png" else image_format.upper())
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    mime = "image/png" if image_format.lower() == "png" else f"image/{image_format.lower()}"
+    return f"data:{mime};base64,{b64}"
+
+
 def ocr_tile(
     tile: Image.Image,
     cfg: ModelConfig,
@@ -78,11 +90,10 @@ def ocr_tile(
 ) -> str:
     """Send a single tile to GLM-OCR via the chat-completions endpoint.
 
-    Uses a temp file for the base64 payload to avoid keeping the raw bytes in
-    memory longer than necessary. Retries once on empty responses.
+    Encodes the tile in memory (no temp files) — safe for parallel use.
+    Retries once on empty responses.
     """
-    tmp = f"/tmp/glm_tile_{os.getpid()}.png"
-    tile.save(tmp)
+    data_url = _encode_tile(tile, image_format)
 
     headers = {"Content-Type": "application/json"}
     if cfg.api_key:
@@ -98,7 +109,7 @@ def ocr_tile(
                 "content": [
                     {
                         "type": "image_url",
-                        "image_url": {"url": _data_url(Path(tmp), image_format)},
+                        "image_url": {"url": data_url},
                     },
                     {"type": "text", "text": GLM_TILE_PROMPT},
                 ],
@@ -129,18 +140,12 @@ def ocr_tile(
             text = (content or "").strip()
             if not text:
                 raise ValueError("Empty response from GLM-OCR tile")
-            os.remove(tmp)
             return text
         except (requests.RequestException, ValueError, KeyError) as exc:
             last_error = exc
             if attempt < cfg.retries:
                 time.sleep(min(2 ** attempt, 30))
 
-    try:
-        os.remove(tmp)
-    except OSError:
-        pass
-    # Empty tile isn't fatal — return empty string so stitching continues.
     return ""
 
 
@@ -220,7 +225,7 @@ def transcribe_image(
                 {
                     "role": "user",
                     "content": [
-                        {"type": "text", "text": OCR_PROMPT},
+                        {"type": "text", "text": GLM_TILE_PROMPT},
                         {
                             "type": "image_url",
                             "image_url": {"url": _data_url(image_path, image_format)},

@@ -52,8 +52,7 @@ def classify(text: str) -> str:
         return "reference"
 
     if dot_leader > 3 or "table of contents" in lower or "contents" in lower[:100]:
-        if dot_leader > 2:
-            return "toc"
+        return "toc"
 
     if re.match(r"^\d+\.\s+[A-Z]", text.strip()):
         return "body"
@@ -81,8 +80,8 @@ def dedup_lines(text: str) -> str:
         if curr == prev:
             continue
 
-        # Current is a prefix of previous (tile overlap remnant)
-        if len(curr) > 20 and curr in prev:
+        # Skip if current starts with end of previous (prefix overlap from tiles)
+        if len(curr) > 20 and prev.endswith(curr[:max(len(curr)//2, 10)]):
             continue
 
         # Overlap seam: end of prev == start of curr
@@ -201,8 +200,9 @@ def run(config: Config) -> Dict[str, int]:
 
         write_text(out_path, merged_text)
 
+    merged_total = sum(v for k, v in stats.items() if k not in ("body", "toc", "reference"))
     summary = {
-        "pages_processed": sum(stats.values()),
+        "pages_processed": merged_total,
         "classification": {k: v for k, v in stats.items() if k in ("body", "toc", "reference")},
         "merge_strategy": {k: v for k, v in stats.items() if k not in ("body", "toc", "reference")},
         "qwen_chars": total_qwen_chars,

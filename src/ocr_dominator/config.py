@@ -68,7 +68,7 @@ class PdfConfig:
 
 @dataclass
 class ArbitrationConfig:
-    min_similarity: float = 0.15
+    min_similarity: float = 0.50  # Below this, treat correction as hallucination
     max_correction_length: int = 500
     text_truncation: int = 3000
     resume: bool = True
