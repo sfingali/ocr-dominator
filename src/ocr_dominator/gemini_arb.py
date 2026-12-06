@@ -15,10 +15,10 @@ import base64
 import json
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from typing import Any
 
 import requests
 
@@ -48,6 +48,7 @@ HUMAN_REVIEW_STATUSES = {
     STATUS_LOW_SIMILARITY,
     STATUS_TOO_LONG,
 }
+NEEDS_HUMAN_STATUSES = HUMAN_REVIEW_STATUSES
 
 GEMINI_PROMPT = (
     "You are an OCR arbitration judge. You are given an image of a single "
@@ -112,7 +113,7 @@ class CorrectionOutcome:
     similarity: float = 0.0
     note: str = ""
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "span": self.span,
             "correct": self.correct,
@@ -133,10 +134,10 @@ def apply_corrections(
     base_text: str,
     qwen_text: str,
     glm_text: str,
-    corrections: List[Dict[str, Any]],
+    corrections: list[dict[str, Any]],
     min_similarity: float,
     max_correction_length: int,
-) -> Tuple[str, List[CorrectionOutcome]]:
+) -> tuple[str, list[CorrectionOutcome]]:
     """Validate and apply corrections to a *frozen copy* of ``base_text``.
 
     Safety guarantees, enforced here and only here:
@@ -156,8 +157,8 @@ def apply_corrections(
     order preserved).
     """
     frozen = base_text  # never mutated; edits are computed against this
-    outcomes: List[CorrectionOutcome] = []
-    edits: List[Tuple[int, int, str, int]] = []  # (start, end, correct, outcome_idx)
+    outcomes: list[CorrectionOutcome] = []
+    edits: list[tuple[int, int, str, int]] = []  # (start, end, correct, outcome_idx)
 
     for correction in corrections:
         # (a) Rigid type gate — reject before touching any text.
@@ -231,7 +232,7 @@ def apply_corrections(
     # Guard against two applied edits overlapping (spans that intersect on the
     # base). Keep the earliest, demote later overlappers to ambiguous.
     edits.sort(key=lambda e: e[0])
-    accepted: List[Tuple[int, int, str, int]] = []
+    accepted: list[tuple[int, int, str, int]] = []
     last_end = -1
     for start, end, correct, idx in edits:
         if start < last_end:
@@ -261,7 +262,7 @@ class RateLimiter:
 
     def __init__(self, rpm: int) -> None:
         self.rpm = max(0, int(rpm))
-        self._calls: Deque[float] = deque()
+        self._calls: deque[float] = deque()
 
     def wait(self) -> None:
         if self.rpm <= 0:
@@ -292,7 +293,7 @@ def _gemini_url(cfg: ModelConfig) -> str:
     )
 
 
-def _parse_gemini_json(data: Dict[str, Any]) -> Dict[str, Any]:
+def _parse_gemini_json(data: dict[str, Any]) -> dict[str, Any]:
     """Extract and parse the model's JSON text from a generateContent body."""
     candidates = data.get("candidates") or []
     if not candidates:
@@ -310,7 +311,7 @@ def _parse_gemini_json(data: Dict[str, Any]) -> Dict[str, Any]:
     return json.loads(text)
 
 
-def _format_disputed_spans(spans: Optional[List[Dict[str, str]]],
+def _format_disputed_spans(spans: list[dict[str, str]] | None,
                            max_spans: int = 40) -> str:
     """Render diff-detected disagreements as a focused prompt section.
 
@@ -322,7 +323,7 @@ def _format_disputed_spans(spans: Optional[List[Dict[str, str]]],
     """
     if not spans:
         return ""
-    lines: List[str] = []
+    lines: list[str] = []
     for span in spans[:max_spans]:
         qtext = span.get("qwen", "").strip()
         gtext = span.get("glm", "").strip()
@@ -348,9 +349,9 @@ def call_gemini(
     cfg: ModelConfig,
     truncation: int,
     image_format: str,
-    limiter: Optional[RateLimiter] = None,
-    disputed_spans: Optional[List[Dict[str, str]]] = None,
-) -> Dict[str, Any]:
+    limiter: RateLimiter | None = None,
+    disputed_spans: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
     """Send one page to Gemini and return the parsed verdict dict.
 
     Raises :class:`RuntimeError` if every retry attempt fails.
@@ -419,18 +420,18 @@ def call_gemini(
 # ---------------------------------------------------------------------------
 # Orchestration
 # ---------------------------------------------------------------------------
-def _choose_base(qwen_text: str, glm_text: str) -> Tuple[str, str]:
+def _choose_base(qwen_text: str, glm_text: str) -> tuple[str, str]:
     """Return (base_text, base_label): the longer, more complete transcript."""
     if len(glm_text) > len(qwen_text):
         return glm_text, "glm"
     return qwen_text, "qwen"
 
 
-def _write_report(reports_dir: Path, stem: str, report: Dict[str, Any]) -> None:
+def _write_report(reports_dir: Path, stem: str, report: dict[str, Any]) -> None:
     write_json(reports_dir / f"{stem}.json", report)
 
 
-def arbitrate(config: Config) -> Dict[str, Any]:
+def arbitrate(config: Config) -> dict[str, Any]:
     """Run disagreement detection + Gemini arbitration over all pages.
 
     Agreed pages pass through with the longer transcript. Disputed pages are
@@ -441,6 +442,7 @@ def arbitrate(config: Config) -> Dict[str, Any]:
     pages_dir = project / "pages"
     qwen_dir = project / "ocr_qwen"
     glm_dir = project / "ocr_glm"
+    merged_dir = project / "pages_merged"
     reports_dir = ensure_dir(project / "arbitration_reports")
     final_dir = ensure_dir(project / "pages_final")
 
@@ -459,7 +461,7 @@ def arbitrate(config: Config) -> Dict[str, Any]:
         except (json.JSONDecodeError, OSError):
             pass
 
-    stats: Dict[str, Any] = {
+    stats: dict[str, Any] = {
         "pages_total": 0,
         "pages_agreed": 0,
         "pages_disputed": 0,
@@ -489,6 +491,8 @@ def arbitrate(config: Config) -> Dict[str, Any]:
 
         qwen_text = read_text(qwen_dir / f"{stem}.txt")
         glm_text = read_text(glm_dir / f"{stem}.txt")
+        merged_text = read_text(merged_dir / f"{stem}.txt")
+        has_merged = bool(merged_text.strip())
         base_text, base_label = _choose_base(qwen_text, glm_text)
 
         disagreement = disagreements.get(stem)
@@ -496,18 +500,24 @@ def arbitrate(config: Config) -> Dict[str, Any]:
 
         if agree:
             stats["pages_agreed"] += 1
+            agreed_text = merged_text if has_merged else base_text
+            agreed_label = "merged" if has_merged else base_label
             report = {
                 "page": stem,
                 "arbitrated": False,
-                "verdict": base_label,
-                "base_label": base_label,
-                "base_chars": len(base_text),
-                "final_chars": len(base_text),
+                "verdict": agreed_label,
+                "base_label": agreed_label,
+                "base_chars": len(agreed_text),
+                "final_chars": len(agreed_text),
                 "corrections": [],
-                "note": "models agreed; kept longer transcript",
+                "note": (
+                    "models agreed; used smart-merged transcript"
+                    if has_merged
+                    else "models agreed; kept longer transcript"
+                ),
             }
             if stem not in reviewed_pages:
-                write_text(final_path, base_text)
+                write_text(final_path, agreed_text)
             _write_report(reports_dir, stem, report)
             _accumulate(stats, report)
             continue
@@ -527,21 +537,27 @@ def arbitrate(config: Config) -> Dict[str, Any]:
                 disputed_spans=disagreement.spans if disagreement else None,
             )
         except RuntimeError as exc:
-            # Arbitration unavailable — fall back to the base text, flag it.
+            # Arbitration unavailable — fall back to merged (or base) text, flag it.
             stats["errors"][stem] = str(exc)
+            fallback_text = merged_text if has_merged else base_text
+            fallback_label = "merged" if has_merged else base_label
             report = {
                 "page": stem,
                 "arbitrated": False,
-                "verdict": base_label,
-                "base_label": base_label,
-                "base_chars": len(base_text),
-                "final_chars": len(base_text),
+                "verdict": fallback_label,
+                "base_label": fallback_label,
+                "base_chars": len(fallback_text),
+                "final_chars": len(fallback_text),
                 "corrections": [],
                 "error": str(exc),
-                "note": "gemini call failed; kept base text",
+                "note": (
+                    "gemini call failed; kept smart-merged text"
+                    if has_merged
+                    else "gemini call failed; kept base text"
+                ),
             }
             if stem not in reviewed_pages:
-                write_text(final_path, base_text)
+                write_text(final_path, fallback_text)
             _write_report(reports_dir, stem, report)
             _accumulate(stats, report)
             continue
@@ -552,10 +568,13 @@ def arbitrate(config: Config) -> Dict[str, Any]:
         chosen_verdict = str(verdict.get("verdict", base_label)).lower()
         if chosen_verdict == "qwen":
             arb_base = qwen_text if len(qwen_text) >= len(glm_text) else glm_text
+            arb_base_label = "qwen"
         elif chosen_verdict == "glm":
             arb_base = glm_text if len(glm_text) >= len(qwen_text) else qwen_text
-        else:  # "mixed" or unknown → longer transcript
-            arb_base = base_text
+            arb_base_label = "glm"
+        else:  # "mixed" or unknown → smart-merged text when available, else longer
+            arb_base = merged_text if has_merged else base_text
+            arb_base_label = "merged" if has_merged else base_label
 
         corrections = verdict.get("corrections")
         if not isinstance(corrections, list):
@@ -575,7 +594,7 @@ def arbitrate(config: Config) -> Dict[str, Any]:
             "arbitrated": True,
             "verdict": chosen_verdict,
             "base_label": base_label,
-            "arb_base_label": chosen_verdict if chosen_verdict in ("qwen", "glm") else base_label,
+            "arb_base_label": arb_base_label,
             "base_chars": len(arb_base),
             "final_chars": len(final_text),
             "corrections": [o.to_dict() for o in outcomes],
@@ -592,7 +611,7 @@ def arbitrate(config: Config) -> Dict[str, Any]:
     return stats
 
 
-def _accumulate(stats: Dict[str, Any], report: Dict[str, Any]) -> None:
+def _accumulate(stats: dict[str, Any], report: dict[str, Any]) -> None:
     """Fold one page report's correction outcomes into the aggregate stats."""
     corrections = report.get("corrections", []) or []
     needs_human = False

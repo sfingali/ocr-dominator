@@ -8,15 +8,10 @@ All API keys come from config or environment — nothing hardcoded.
 
 from __future__ import annotations
 
-import json
-import os
-import subprocess
-import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import requests
-
 
 # ---------------------------------------------------------------------------
 # Vast.ai provisioning
@@ -27,8 +22,8 @@ def _vast_api(
     method: str,
     path: str,
     api_key: str,
-    json_data: Optional[Dict] = None,
-) -> Dict[str, Any]:
+    json_data: dict | None = None,
+) -> dict[str, Any]:
     """Call the Vast.ai REST API (v0)."""
     headers = {"Authorization": f"Bearer {api_key}"}
     url = f"https://console.vast.ai/api/v0{path}"
@@ -49,7 +44,7 @@ def vast_launch_ollama(
     model_name: str = "qwen2.5-vl:72b",
     gpu_name: str = "RTX 3090",
     disk_gb: int = 60,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Launch a Vast.ai instance with Ollama + model for Qwen OCR.
 
     Returns the instance dict. The Ollama endpoint will be available at
@@ -93,7 +88,7 @@ def vast_launch_vllm(
     model_name: str = "zai-org/GLM-OCR",
     gpu_name: str = "RTX 3090",
     disk_gb: int = 80,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Launch a Vast.ai instance with vLLM serving GLM-OCR.
 
     The endpoint will be at ``http://<instance_ip>:8000/v1/chat/completions``.
@@ -133,13 +128,13 @@ def vast_launch_vllm(
     })
 
 
-def vast_list_instances(api_key: str) -> List[Dict]:
+def vast_list_instances(api_key: str) -> list[dict]:
     """List running Vast.ai instances."""
     data = _vast_api("GET", "/instances/", api_key)
     return data.get("instances", [])
 
 
-def vast_destroy(api_key: str, instance_id: int) -> Dict:
+def vast_destroy(api_key: str, instance_id: int) -> dict:
     """Destroy a Vast.ai instance."""
     return _vast_api("DELETE", f"/instances/{instance_id}/", api_key)
 
@@ -155,9 +150,9 @@ def runpod_create_pod(
     gpu_type: str = "NVIDIA RTX 3090",
     gpu_count: int = 1,
     container_disk: int = 50,
-    env: Optional[Dict[str, str]] = None,
+    env: dict[str, str] | None = None,
     name: str = "ocr-dominator",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Create a RunPod GPU pod via GraphQL API."""
     query = """
     mutation CreatePod($input: PodFindAndDeployOnDemandInput!) {
@@ -203,7 +198,7 @@ def split_page_chunks(
     pages_dir: Path,
     num_chunks: int,
     image_format: str = "png",
-) -> List[List[str]]:
+) -> list[str]:
     """Split page list into *num_chunks* roughly-equal chunks for parallel GPU processing.
 
     Returns a list of chunk files written to disk, one per chunk.
@@ -253,16 +248,23 @@ def render_chunk_runner_script(
         "os.makedirs(OUT_DIR, exist_ok=True)\n\n"
         "def tile_page(img, ratio=TILE_RATIO, overlap=OVERLAP):\n"
         "    w, h = img.size\n"
-        "    tile_h = int(w / ratio)\n"
+        "    if w <= 0 or h <= 0:\n"
+        "        return []\n"
+        "    tile_h = max(int(w / ratio), 1)\n"
         "    step = max(int(tile_h * (1 - overlap)), 1)\n"
         "    tiles = []\n"
         "    y = 0\n"
         "    while y < h:\n"
-        "        tile = img.crop((0, y, w, min(y + tile_h, h)))\n"
-        "        tiles.append((y, tile))\n"
+        "        remaining = h - y\n"
+        "        if remaining < tile_h * 0.3:\n"
+        "            y = max(0, h - tile_h)\n"
+        "            tiles.append((y, img.crop((0, y, w, h))))\n"
+        "            break\n"
+        "        end_y = min(y + tile_h, h)\n"
+        "        tiles.append((y, img.crop((0, y, w, end_y))))\n"
+        "        if end_y >= h:\n"
+        "            break\n"
         "        y += step\n"
-        "        if y + tile_h * 0.3 >= h and y < h:\n"
-        "            y = h - tile_h if h - tile_h > 0 else y\n"
         "    return tiles\n\n"
         "def ocr_tile(tile, retries=3):\n"
         '    tmp = f"/tmp/glm_tile_{os.getpid()}.png"\n'
@@ -293,8 +295,8 @@ def render_chunk_runner_script(
         "        m = re.match(r'page_([0-9]+)\\.', page_file)\n"
         "        if not m: continue\n"
         "        pg = m.group(1)\n"
-        f"        img_path = f'{{PAGES_DIR}}/page_{{pg}}.{{PAGES_DIR.split(chr(46))[-1] if chr(46) in PAGES_DIR else \"png\"}}'\n"
-        f"        out_path = f'{{OUT_DIR}}/page_{{pg}}.txt'\n"
+        "        img_path = os.path.join(PAGES_DIR, page_file)\n"
+        "        out_path = os.path.join(OUT_DIR, f'page_{pg}.txt')\n"
         "        if os.path.exists(out_path) and os.path.getsize(out_path) > 50:\n"
         "            continue\n"
         "        img = Image.open(img_path).convert('RGB')\n"

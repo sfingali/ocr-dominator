@@ -74,7 +74,7 @@ def main() -> None:
     """Console-script entry point."""
     try:
         cli()
-    except Exception as err:  # pragma: no cover - top-level guard
+    except Exception as err:  # noqa: BLE001  # pragma: no cover - top-level guard
         click.echo(f"error: {err}", err=True)
         sys.exit(1)
 

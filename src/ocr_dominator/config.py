@@ -11,21 +11,32 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 import yaml
 
-_ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+
+def _replace_env(match: re.Match[str]) -> str:
+    var_name = match.group(1)
+    default = match.group(2)
+    env_val = os.environ.get(var_name)
+    if env_val:
+        return env_val
+    if default is not None:
+        return default
+    return ""
 
 
 def _substitute_env(value: Any) -> Any:
-    """Recursively replace ``${VAR}`` placeholders using the environment.
+    """Recursively replace ``${VAR}`` and ``${VAR:-default}`` placeholders.
 
-    Missing variables resolve to an empty string rather than raising, so that
-    stages which do not need a given secret can still run.
+    Missing variables without a default resolve to an empty string rather than
+    raising, so that stages which do not need a given secret can still run.
     """
     if isinstance(value, str):
-        return _ENV_PATTERN.sub(lambda m: os.environ.get(m.group(1), ""), value)
+        return _ENV_PATTERN.sub(_replace_env, value)
     if isinstance(value, dict):
         return {k: _substitute_env(v) for k, v in value.items()}
     if isinstance(value, list):
@@ -47,7 +58,7 @@ class ModelConfig:
     rate_limit_rpm: int = 0
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "ModelConfig":
+    def from_dict(cls, data: dict[str, Any]) -> ModelConfig:
         return cls(
             endpoint=str(data.get("endpoint", "")),
             model=str(data.get("model", "")),
@@ -104,7 +115,7 @@ class Config:
     arbitration: ArbitrationConfig
     tiling: TilingConfig
     review: ReviewConfig
-    raw: Dict[str, Any] = field(default_factory=dict)
+    raw: dict[str, Any] = field(default_factory=dict)
 
     @property
     def project_dir(self) -> Path:
@@ -112,7 +123,7 @@ class Config:
         return (Path(self.output_root) / self.project_name).resolve()
 
     @classmethod
-    def load(cls, path: str | os.PathLike) -> "Config":
+    def load(cls, path: str | os.PathLike) -> Config:
         """Load, env-substitute, and validate a YAML config file."""
         cfg_path = Path(path)
         if not cfg_path.is_file():
@@ -144,7 +155,9 @@ class Config:
             glm=ModelConfig.from_dict(raw.get("glm", {}) or {}),
             gemini=ModelConfig.from_dict(raw.get("gemini", {}) or {}),
             arbitration=ArbitrationConfig(
-                min_similarity=float(arb_raw.get("min_similarity", 0.15)),
+                min_similarity=float(
+                    arb_raw.get("min_similarity", ArbitrationConfig.min_similarity)
+                ),
                 max_correction_length=int(arb_raw.get("max_correction_length", 500)),
                 text_truncation=int(arb_raw.get("text_truncation", 3000)),
                 resume=bool(arb_raw.get("resume", True)),
@@ -162,3 +175,8 @@ class Config:
             ),
             raw=raw,
         )
+
+
+def load_config(path: str | os.PathLike | None = None) -> Config:
+    """Load configuration from ``path`` (defaults to ``config.yaml``)."""
+    return Config.load(Path("config.yaml") if path is None else path)

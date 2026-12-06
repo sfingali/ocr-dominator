@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
-from typing import Dict, List
 
 from .config import Config
 from .gemini_arb import STATUS_APPLIED
@@ -24,7 +22,7 @@ class VerificationIssue:
     correct: str
     reason: str
 
-    def to_dict(self) -> Dict:
+    def to_dict(self) -> dict:
         return asdict(self)
 
 
@@ -32,13 +30,13 @@ class VerificationIssue:
 class VerificationResult:
     checked_pages: int = 0
     checked_corrections: int = 0
-    issues: List[VerificationIssue] = field(default_factory=list)
+    issues: list[VerificationIssue] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
         return not self.issues
 
-    def to_dict(self) -> Dict:
+    def to_dict(self) -> dict:
         return {
             "checked_pages": self.checked_pages,
             "checked_corrections": self.checked_corrections,

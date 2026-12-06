@@ -13,11 +13,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Dict, List, Optional
 
 from flask import Flask, abort, jsonify, render_template, request, send_file
 
-NEEDS_HUMAN_STATUSES = {"skipped_not_in_base", "skipped_not_in_any_source"}
+from ..gemini_arb import NEEDS_HUMAN_STATUSES, STATUS_APPLIED
 
 
 def _read(path: Path) -> str:
@@ -56,24 +55,24 @@ def create_app(project_dir: Path) -> Flask:
     app = Flask(__name__)
 
     # ------------------------------------------------------------------ state
-    def load_state() -> Dict:
+    def load_state() -> dict:
         if state_path.exists():
             return json.loads(state_path.read_text(encoding="utf-8"))
         return {}
 
-    def save_state(state: Dict) -> None:
+    def save_state(state: dict) -> None:
         state_path.write_text(
             json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8"
         )
 
-    def find_image(page: int) -> Optional[Path]:
+    def find_image(page: int) -> Path | None:
         if not pages_dir.exists():
             return None
         for candidate in sorted(pages_dir.glob(f"page_{page:03d}.*")):
             return candidate
         return None
 
-    def diff_for_page(page: int) -> Dict:
+    def diff_for_page(page: int) -> dict:
         """Return the diff_detect classification for one page, or ``{}``.
 
         Reads ``diff_reports/disagreements.json`` on demand so the highlight
@@ -89,7 +88,7 @@ def create_app(project_dir: Path) -> Flask:
             return {}
         return data.get("pages", {}).get(f"page_{page:03d}", {})
 
-    def review_page_numbers() -> List[int]:
+    def review_page_numbers() -> list[int]:
         if not reports_dir.exists():
             return []
         nums = [
@@ -121,7 +120,7 @@ def create_app(project_dir: Path) -> Flask:
                     "verdict": report.get("verdict"),
                     "correction_count": len(corrections),
                     "applied_count": sum(
-                        1 for c in corrections if c.get("status") == "applied"
+                        1 for c in corrections if c.get("status") == STATUS_APPLIED
                     ),
                     "needs_human": needs_human,
                     "reviewed": bool(pstate.get("reviewed")),

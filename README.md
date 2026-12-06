@@ -66,7 +66,8 @@ ocr-dominator run config.yaml                    # full pipeline
 ocr-dominator run --stage pdf2png config.yaml    # just render pages
 ocr-dominator run --stage ocr config.yaml        # just dual OCR
 ocr-dominator run --stage arbitrate config.yaml  # detect + arbitrate
-ocr-dominator run --stage merge config.yaml      # merge + summary
+ocr-dominator run --stage merge config.yaml      # smart line-level merge
+ocr-dominator run --stage quality config.yaml    # structural quality check
 ocr-dominator status output/my_book/             # show progress
 ocr-dominator review output/my_book/             # launch review GUI
 ```
@@ -83,10 +84,12 @@ output/{project_name}/
 ├── ocr_qwen/              # raw Qwen text per page
 ├── ocr_glm/               # raw GLM text per page
 ├── diff_reports/          # disagreements.json
+├── pages_merged/          # smart line-aligned Qwen + GLM merge
 ├── arbitration_reports/   # page_NNN.json (verdict + per-correction outcomes)
 ├── pages_final/           # final arbitrated text per page
 ├── full_text.txt          # concatenated corpus
 ├── summary.json           # statistics + human-review list
+├── quality_report.md      # post-arbitration structural & confidence report
 └── human_review/          # review_state.json written by the GUI
 ```
 

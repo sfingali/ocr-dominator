@@ -7,7 +7,6 @@ under ``resume`` so a crashed or quota-exhausted run can be restarted safely.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, List
 
 from . import (
     diff_detect,
@@ -22,7 +21,7 @@ from . import (
 from .config import Config
 
 
-def stage_pdf2png(config: Config) -> List[Path]:
+def stage_pdf2png(config: Config) -> list[Path]:
     """Stage 1: render the PDF to page PNGs."""
     print(f"[pdf2png] rendering {config.pdf_path} at {config.pdf.dpi} DPI")
     pages = pdf_ingest.ingest(config)
@@ -45,7 +44,7 @@ def stage_ocr(config: Config) -> None:
     print("[ocr] done")
 
 
-def stage_arbitrate(config: Config) -> Dict:
+def stage_arbitrate(config: Config) -> dict:
     """Stage 3+4: detect disagreements then arbitrate disputed pages."""
     print("[diff] detecting disagreements")
     disagreements = diff_detect.detect(config)
@@ -62,14 +61,10 @@ def stage_arbitrate(config: Config) -> Dict:
     return result
 
 
-def stage_merge(config: Config) -> Dict:
+def stage_merge(config: Config) -> dict:
     """Stage 3.5: smart line-level merge of Qwen + GLM outputs."""
     print("[merge] running smart line-level alignment merge")
     stats = merge_smart.run(config)
-    total = sum(
-        v for k, v in stats.items() if k in ("merged_qwen", "merged_glm", "routed_qwen",
-                                              "routed_glm_flagged", "merged", "qwen_only", "glm_only")
-    )
     # stats uses Counter with composite keys like "merged_qwen120_glm45"
     merged_sources = sum(
         v for k, v in stats.items() if k.startswith("merged_")
@@ -86,7 +81,7 @@ def stage_quality(config: Config) -> str:
     return report_path
 
 
-def run_all(config: Config) -> Dict:
+def run_all(config: Config) -> dict:
     """Run the complete pipeline end-to-end."""
     stage_pdf2png(config)
     stage_ocr(config)
@@ -97,7 +92,7 @@ def run_all(config: Config) -> Dict:
     return summary
 
 
-def status(project_dir: Path) -> Dict:
+def status(project_dir: Path) -> dict:
     """Return a snapshot of how far the pipeline has progressed.
 
     Args:

@@ -10,11 +10,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Dict, List
 
 from .config import Config
 from .gemini_arb import NEEDS_HUMAN_STATUSES, STATUS_APPLIED
-from .pdf_ingest import page_filename
 from .verify import run as verify_run
 
 
@@ -22,7 +20,7 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
-def run(config: Config, *, page_separator: str = "\n\n") -> Dict:
+def run(config: Config, *, page_separator: str = "\n\n") -> dict:
     """Merge pages and write ``full_text.txt`` + ``summary.json``.
 
     Returns:
@@ -35,24 +33,24 @@ def run(config: Config, *, page_separator: str = "\n\n") -> Dict:
     final_files = sorted(final_dir.glob("page_*.txt"))
 
     # --- concatenate corpus -------------------------------------------------
-    parts: List[str] = []
+    parts: list[str] = []
     for f in final_files:
         parts.append(_read(f))
     full_text = page_separator.join(parts)
     (project / "full_text.txt").write_text(full_text, encoding="utf-8")
 
     # --- aggregate arbitration statistics -----------------------------------
-    status_totals: Dict[str, int] = {}
+    status_totals: dict[str, int] = {}
     corrections_applied = 0
     corrections_skipped = 0
     arbitrated_pages = 0
-    pages_needing_review: List[Dict] = []
+    pages_needing_review: list[dict] = []
 
     for report_path in sorted(reports_dir.glob("page_*.json")):
         report = json.loads(report_path.read_text(encoding="utf-8"))
         arbitrated_pages += 1
         page = report.get("page")
-        review_hits: List[Dict] = []
+        review_hits: list[dict] = []
         for corr in report.get("corrections", []):
             status = corr.get("status", "unknown")
             status_totals[status] = status_totals.get(status, 0) + 1
@@ -96,7 +94,7 @@ def run(config: Config, *, page_separator: str = "\n\n") -> Dict:
     return summary
 
 
-def format_summary(summary: Dict) -> str:
+def format_summary(summary: dict) -> str:
     """Render a human-readable summary block for the console."""
     lines = [
         f"Project:              {summary.get('project_name')}",

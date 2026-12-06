@@ -7,13 +7,9 @@ Produces ``quality_report.md`` in the project directory.
 from __future__ import annotations
 
 import re
-from collections import Counter
-from pathlib import Path
-from typing import Dict, List, Tuple
 
 from .config import Config
 from .utils import read_text, write_text
-
 
 # ---------------------------------------------------------------------------
 # Page classification (same heuristic as merge_smart)
@@ -36,9 +32,9 @@ def _classify(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def validate_toc(texts: Dict[str, str]) -> List[Tuple[str, int, int, str]]:
+def validate_toc(texts: dict[str, str]) -> list[tuple[str, int, int, str]]:
     """Check TOC page numbers are monotonic. Returns (page, prev, curr, line)."""
-    issues: List[Tuple[str, int, int, str]] = []
+    issues: list[tuple[str, int, int, str]] = []
     for pg_name, text in texts.items():
         if _classify(text) != "toc":
             continue
@@ -55,9 +51,9 @@ def validate_toc(texts: Dict[str, str]) -> List[Tuple[str, int, int, str]]:
     return issues
 
 
-def validate_references(texts: Dict[str, str]) -> List[Tuple[str, str, str, str]]:
+def validate_references(texts: dict[str, str]) -> list[tuple[str, str, str, str]]:
     """Check reference pages: broken URLs, non-sequential superscript refs."""
-    issues: List[Tuple[str, str, str, str]] = []
+    issues: list[tuple[str, str, str, str]] = []
     for pg_name, text in texts.items():
         if _classify(text) != "reference":
             continue
@@ -86,22 +82,21 @@ def validate_references(texts: Dict[str, str]) -> List[Tuple[str, str, str, str]
 
 
 def build_confidence(
-    qwen_texts: Dict[str, str],
-    glm_texts: Dict[str, str],
+    qwen_texts: dict[str, str],
+    glm_texts: dict[str, str],
     merged_stems: set,
     arbitrated_stems: set,
-) -> Tuple[List, List, List]:
+) -> tuple[list, list, list]:
     """Assign confidence level: TRUSTED, FLAGGED, or REVIEW."""
-    trusted: List = []
-    flagged: List = []
-    review: List = []
+    trusted: list = []
+    flagged: list = []
+    review: list = []
 
     all_stems = set(qwen_texts) | set(glm_texts)
 
     for stem in sorted(all_stems):
         qwen_text = qwen_texts.get(stem, "")
         glm_text = glm_texts.get(stem, "")
-        merged_text_available = stem in merged_stems
         was_arbitrated = stem in arbitrated_stems
         # Re-classify properly
         pt = _classify(qwen_text or glm_text)
@@ -145,15 +140,15 @@ def build_confidence(
 
 
 def human_targets(
-    qwen_texts: Dict[str, str],
-    glm_texts: Dict[str, str],
-    toc_issues: List,
-    ref_issues: List,
-    flagged: List,
-    review: List,
-) -> List[Tuple[str, str, str, str]]:
+    qwen_texts: dict[str, str],
+    glm_texts: dict[str, str],
+    toc_issues: list,
+    ref_issues: list,
+    flagged: list,
+    review: list,
+) -> list[tuple[str, str, str, str]]:
     """Prioritized list for manual review: P1 > P2 > P3."""
-    targets: List[Tuple[str, str, str, str]] = []
+    targets: list[tuple[str, str, str, str]] = []
 
     for pg, prev, curr, line in toc_issues:
         targets.append(("P1", pg, f"TOC: page {curr} after {prev}", line))
@@ -184,19 +179,24 @@ def run(config: Config) -> str:
     arb_dir = project / "pages_final"
 
     # Load texts
-    qwen_texts: Dict[str, str] = {}
-    glm_texts: Dict[str, str] = {}
-    for d, store in [(qwen_dir, qwen_texts), (glm_dir, glm_texts)]:
+    qwen_texts: dict[str, str] = {}
+    glm_texts: dict[str, str] = {}
+    final_texts: dict[str, str] = {}
+    for d, store in [
+        (qwen_dir, qwen_texts),
+        (glm_dir, glm_texts),
+        (arb_dir, final_texts),
+    ]:
         if d.exists():
-            for p in d.glob("page_*.txt"):
+            for p in sorted(d.glob("page_*.txt")):
                 store[p.stem] = read_text(p)
 
     merged_stems = {p.stem for p in merged_dir.glob("page_*.txt")} if merged_dir.exists() else set()
-    arb_stems = {p.stem for p in arb_dir.glob("page_*.txt")} if arb_dir.exists() else set()
+    arb_stems = set(final_texts)
 
-    # Run checks
-    toc_issues = validate_toc(qwen_texts)
-    ref_issues = validate_references(qwen_texts)
+    # Run structural checks on final arbitrated outputs (pages_final/)
+    toc_issues = validate_toc(final_texts)
+    ref_issues = validate_references(final_texts)
     trusted, flagged, review = build_confidence(qwen_texts, glm_texts, merged_stems, arb_stems)
     targets = human_targets(qwen_texts, glm_texts, toc_issues, ref_issues, flagged, review)
 
@@ -227,7 +227,7 @@ def run(config: Config) -> str:
 
     lines.append(f"- Reference issues: {len(ref_issues)}")
     for pg, loc, desc, line in ref_issues[:10]:
-        lines.append(f"  - page_{pg} {loc}: {desc}")
+        lines.append(f"  - {pg} {loc}: {desc}")
     if len(ref_issues) > 10:
         lines.append(f"  - ... and {len(ref_issues)-10} more")
 
